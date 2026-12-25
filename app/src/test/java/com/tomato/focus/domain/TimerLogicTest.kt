@@ -50,6 +50,7 @@ class TimerLogicTest {
         assertEquals(10, paused.accumulatedSeconds)
         assertEquals(0L, paused.anchorAt)
         assertEquals(10L, paused.elapsedSeconds(base + 100_000L))
+        assertEquals(listOf(FocusSegment(base, base + 10_000L)), paused.segments)
 
         val anotherPause = pauseTimer(paused, base + 200_000L)
         assertEquals(paused, anotherPause)
@@ -59,6 +60,15 @@ class TimerLogicTest {
         assertEquals(base + 300_000L, resumed.anchorAt)
         assertEquals(14L, resumed.elapsedSeconds(base + 304_900L))
         assertEquals(resumed, resumeTimer(resumed, base + 500_000L))
+        val completed = completedTimer(resumed, base + 304_900L)
+        assertEquals(14, completed.seconds)
+        assertEquals(
+            listOf(
+                FocusSegment(base, base + 10_000L),
+                FocusSegment(base + 300_000L, base + 304_000L),
+            ),
+            completed.segments,
+        )
     }
 
     @Test
@@ -79,6 +89,7 @@ class TimerLogicTest {
 
         assertEquals(1_500, completed.seconds)
         assertEquals(base + 1_500_000L, completed.endedAt)
+        assertEquals(listOf(FocusSegment(base, base + 1_500_000L)), completed.segments)
     }
 
     @Test
@@ -90,6 +101,13 @@ class TimerLogicTest {
 
         assertEquals(1_500, completed.seconds)
         assertEquals(base + 500_000L + 1_400_000L, completed.endedAt)
+        assertEquals(
+            listOf(
+                FocusSegment(base, base + 100_000L),
+                FocusSegment(base + 500_000L, base + 1_900_000L),
+            ),
+            completed.segments,
+        )
     }
 
     @Test

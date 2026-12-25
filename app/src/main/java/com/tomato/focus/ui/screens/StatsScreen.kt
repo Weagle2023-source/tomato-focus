@@ -53,6 +53,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -69,12 +70,17 @@ import com.tomato.focus.domain.DateRange
 import com.tomato.focus.domain.FocusTask
 import com.tomato.focus.domain.StatsPeriod
 import com.tomato.focus.domain.StatsSummary
+import com.tomato.focus.domain.dailyFocusInMonth
 import com.tomato.focus.domain.dateRange
 import com.tomato.focus.domain.formatDuration
 import com.tomato.focus.domain.formatDurationValue
-import com.tomato.focus.domain.localDateTimeOf
+import com.tomato.focus.domain.hourlyFocusDistribution
+import com.tomato.focus.domain.monthlyFocusInYear
 import com.tomato.focus.domain.summarizeSessions
 import com.tomato.focus.ui.components.DonutChart
+import com.tomato.focus.ui.components.HourlyBarChart
+import com.tomato.focus.ui.components.MonthlyDailyFocusChart
+import com.tomato.focus.ui.components.YearlyFocusChart
 import com.tomato.focus.ui.theme.CardWhite
 import com.tomato.focus.ui.theme.Coral
 import com.tomato.focus.ui.theme.HairLine
@@ -85,6 +91,7 @@ import com.tomato.focus.ui.theme.WarmBackground
 import com.tomato.focus.ui.theme.paletteColors
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -95,7 +102,7 @@ fun StatsScreen(
     sessions: List<com.tomato.focus.domain.FocusSession>,
     tasks: List<FocusTask>,
     now: Long,
-    onAddManual: (String, Int, Int, Int, Long?, String) -> Unit,
+    onAddManual: (Int, Long?, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val today = remember(now / 60_000L) { LocalDate.now() }
@@ -106,6 +113,15 @@ fun StatsScreen(
     var showManualSheet by rememberSaveable { mutableStateOf(false) }
     var pickingCustomStart by rememberSaveable { mutableStateOf(false) }
     var pickingCustomEnd by rememberSaveable { mutableStateOf(false) }
+    val latestMonth = remember(today) { YearMonth.from(today) }
+    var insightMonthKey by rememberSaveable { mutableStateOf(latestMonth.toString()) }
+    val insightMonth = remember(insightMonthKey) {
+        runCatching { YearMonth.parse(insightMonthKey) }.getOrNull() ?: latestMonth
+    }
+    var annualYear by rememberSaveable { mutableIntStateOf(today.year) }
+    val hourlyBuckets = remember(sessions, insightMonth) { hourlyFocusDistribution(sessions, insightMonth) }
+    val dailyBuckets = remember(sessions, insightMonth) { dailyFocusInMonth(sessions, insightMonth) }
+    val yearlyBuckets = remember(sessions, annualYear) { monthlyFocusInYear(sessions, annualYear) }
 
     val period = StatsPeriod.valueOf(periodName)
     val anchor = remember(anchorKey) { runCatching { LocalDate.parse(anchorKey) }.getOrDefault(today) }
@@ -224,6 +240,54 @@ fun StatsScreen(
             Spacer(modifier = Modifier.height(16.dp))
             SliceLegendCard(summary = summary)
         }
+        Spacer(modifier = Modifier.height(26.dp))
+        Text("月度专注", style = MaterialTheme.typography.titleLarge, color = Ink)
+        Spacer(modifier = Modifier.height(3.dp))
+        Text("查看某一月的专注时段与每天的变化", style = MaterialTheme.typography.bodyMedium, color = MutedInk)
+        Spacer(modifier = Modifier.height(10.dp))
+        MonthNavigator(
+            month = insightMonth,
+            canGoNext = insightMonth < latestMonth,
+            onPrevious = { insightMonthKey = insightMonth.minusMonths(1).toString() },
+            onNext = { insightMonthKey = insightMonth.plusMonths(1).toString() },
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        InsightCard(
+            title = "月度专注时段分布",
+            subtitle = "按一天中的小时汇总 · 仅统计正常计时，不含补录",
+        ) {
+            if (hourlyBuckets.isEmpty()) {
+                EmptyInsightState("这个月还没有正常计时记录", "补录时间不会出现在时段分布里")
+            } else {
+                HourlyBarChart(buckets = hourlyBuckets)
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        InsightCard(
+            title = "月度专注统计",
+            subtitle = "每天专注总时长 · 包含正常计时与补录",
+        ) {
+            MonthlyDailyFocusChart(days = dailyBuckets, month = insightMonth)
+        }
+
+        Spacer(modifier = Modifier.height(26.dp))
+        Text("年度专注", style = MaterialTheme.typography.titleLarge, color = Ink)
+        Spacer(modifier = Modifier.height(3.dp))
+        Text("按月份回顾一整年的专注投入", style = MaterialTheme.typography.bodyMedium, color = MutedInk)
+        Spacer(modifier = Modifier.height(10.dp))
+        YearNavigator(
+            year = annualYear,
+            canGoNext = annualYear < today.year,
+            onPrevious = { annualYear -= 1 },
+            onNext = { annualYear += 1 },
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        InsightCard(
+            title = "年度专注统计",
+            subtitle = "每个月专注总时长 · 包含正常计时与补录",
+        ) {
+            YearlyFocusChart(points = yearlyBuckets)
+        }
         Spacer(modifier = Modifier.height(12.dp))
     }
 
@@ -244,12 +308,10 @@ fun StatsScreen(
             },
         ) {
             AddManualSheet(
-                tasks = tasks,
-                today = today,
-                now = now,
+                tasks = tasks.filter { it.isActive },
                 onDismiss = { showManualSheet = false },
-                onSave = { dayKey, hour, minute, duration, taskId, customTitle ->
-                    onAddManual(dayKey, hour, minute, duration, taskId, customTitle)
+                onSave = { duration, taskId, customTitle ->
+                    onAddManual(duration, taskId, customTitle)
                     showManualSheet = false
                 },
             )
@@ -532,34 +594,131 @@ private fun SliceLegendCard(summary: StatsSummary) {
     }
 }
 
+@Composable
+private fun MonthNavigator(
+    month: YearMonth,
+    canGoNext: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    InsightNavigator(
+        label = "${month.year}年${month.monthValue}月",
+        canGoNext = canGoNext,
+        onPrevious = onPrevious,
+        onNext = onNext,
+    )
+}
+
+@Composable
+private fun YearNavigator(
+    year: Int,
+    canGoNext: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    InsightNavigator(
+        label = "${year}年",
+        canGoNext = canGoNext,
+        onPrevious = onPrevious,
+        onNext = onNext,
+    )
+}
+
+@Composable
+private fun InsightNavigator(
+    label: String,
+    canGoNext: Boolean,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = CardWhite,
+        border = BorderStroke(1.dp, HairLine),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onPrevious) {
+                Icon(Icons.Rounded.KeyboardArrowLeft, contentDescription = "上一个", tint = Ink)
+            }
+            Text(
+                text = label,
+                modifier = Modifier.weight(1f),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.titleMedium,
+                color = Ink,
+            )
+            IconButton(onClick = onNext, enabled = canGoNext) {
+                Icon(
+                    Icons.Rounded.KeyboardArrowRight,
+                    contentDescription = "下一个",
+                    tint = if (canGoNext) Ink else HairLine,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InsightCard(
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = CardWhite,
+        border = BorderStroke(1.dp, HairLine),
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 17.dp, bottom = 16.dp),
+        ) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = Ink)
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MutedInk)
+            Spacer(modifier = Modifier.height(14.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+private fun EmptyInsightState(title: String, hint: String) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(104.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Text(title, style = MaterialTheme.typography.bodyLarge, color = Ink)
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(hint, style = MaterialTheme.typography.bodySmall, color = MutedInk, textAlign = TextAlign.Center)
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddManualSheet(
     tasks: List<FocusTask>,
-    today: LocalDate,
-    now: Long,
     onDismiss: () -> Unit,
-    onSave: (String, Int, Int, Int, Long?, String) -> Unit,
+    onSave: (Int, Long?, String) -> Unit,
 ) {
-    val current = remember(now) { Instant.ofEpochMilli(now).atZone(java.time.ZoneId.systemDefault()).toLocalTime() }
     var selectedTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
     var taskMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var customTitle by rememberSaveable { mutableStateOf("") }
     var durationText by rememberSaveable { mutableStateOf("25") }
-    var dayKey by rememberSaveable { mutableStateOf(today.toString()) }
-    var hourText by rememberSaveable { mutableStateOf(current.hour.toString().padStart(2, '0')) }
-    var minuteText by rememberSaveable { mutableStateOf(current.minute.toString().padStart(2, '0')) }
-    var pickingDate by rememberSaveable { mutableStateOf(false) }
-    var localError by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedTask = tasks.firstOrNull { it.id == selectedTaskId }
     val duration = durationText.toIntOrNull()
-    val hour = hourText.toIntOrNull()
-    val minute = minuteText.toIntOrNull()
-    val parsedDay = runCatching { LocalDate.parse(dayKey) }.getOrNull() ?: today
     val titleOk = selectedTask != null || (customTitle.trim().isNotEmpty() && customTitle.trim().length <= 40)
     val durationOk = duration != null && duration in 1..1440
-    val timeOk = hour != null && hour in 0..23 && minute != null && minute in 0..59 && parsedDay <= today
-    val canSave = titleOk && durationOk && timeOk
+    val canSave = titleOk && durationOk
 
     Column(
         modifier = Modifier
@@ -571,7 +730,7 @@ private fun AddManualSheet(
     ) {
         Text("补录学习时间", style = MaterialTheme.typography.headlineMedium, color = Ink)
         Spacer(modifier = Modifier.height(6.dp))
-        Text("已经学过了？把这段时间记到统计里", style = MaterialTheme.typography.bodyMedium, color = MutedInk)
+        Text("只填名称（或关联待办）和时长，记下今天已经学过的时间", style = MaterialTheme.typography.bodyMedium, color = MutedInk)
         Spacer(modifier = Modifier.height(20.dp))
 
         Text("学习任务", style = MaterialTheme.typography.labelLarge, color = Ink)
@@ -631,7 +790,7 @@ private fun AddManualSheet(
                     DropdownMenuItem(
                         text = {
                             Text(
-                                task.title + if (task.isCompleted) "（已完成）" else "",
+                                task.title,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -657,10 +816,7 @@ private fun AddManualSheet(
             OutlinedTextField(
                 value = customTitle,
                 onValueChange = {
-                    if (it.length <= 40) {
-                        customTitle = it
-                        localError = null
-                    }
+                    if (it.length <= 40) customTitle = it
                 },
                 modifier = Modifier.fillMaxWidth(),
                 placeholder = { Text("输入任务名称，例如：英语阅读", color = MutedInk.copy(alpha = 0.8f)) },
@@ -676,7 +832,6 @@ private fun AddManualSheet(
             value = durationText,
             onValueChange = {
                 durationText = it.filter(Char::isDigit).take(4)
-                localError = null
             },
             modifier = Modifier.fillMaxWidth(),
             suffix = { Text("分钟") },
@@ -702,10 +857,7 @@ private fun AddManualSheet(
             listOf(15, 25, 30, 45, 60, 90).forEach { preset ->
                 val selected = duration == preset
                 Surface(
-                    onClick = {
-                        durationText = preset.toString()
-                        localError = null
-                    },
+                    onClick = { durationText = preset.toString() },
                     shape = RoundedCornerShape(50),
                     color = if (selected) SoftCoral else CardWhite,
                     border = BorderStroke(1.dp, if (selected) Coral.copy(alpha = 0.5f) else HairLine),
@@ -720,84 +872,25 @@ private fun AddManualSheet(
             }
         }
 
-        Spacer(modifier = Modifier.height(20.dp))
-        Text("学习开始时间", style = MaterialTheme.typography.labelLarge, color = Ink)
-        Spacer(modifier = Modifier.height(8.dp))
-        DateFieldButton(
-            label = "学习日期",
-            date = parsedDay,
+        Spacer(modifier = Modifier.height(16.dp))
+        Surface(
             modifier = Modifier.fillMaxWidth(),
-            onClick = { pickingDate = true },
-        )
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            shape = RoundedCornerShape(15.dp),
+            color = SoftCoral.copy(alpha = 0.6f),
         ) {
-            OutlinedTextField(
-                value = hourText,
-                onValueChange = {
-                    hourText = it.filter(Char::isDigit).take(2)
-                    localError = null
-                },
-                modifier = Modifier.weight(1f),
-                label = { Text("时") },
-                singleLine = true,
-                isError = hour == null || hour !in 0..23,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                shape = RoundedCornerShape(16.dp),
-            )
-            Text(":", style = MaterialTheme.typography.titleLarge, color = Ink)
-            OutlinedTextField(
-                value = minuteText,
-                onValueChange = {
-                    minuteText = it.filter(Char::isDigit).take(2)
-                    localError = null
-                },
-                modifier = Modifier.weight(1f),
-                label = { Text("分") },
-                singleLine = true,
-                isError = minute == null || minute !in 0..59,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                shape = RoundedCornerShape(16.dp),
-            )
-        }
-        Spacer(modifier = Modifier.height(5.dp))
-        Text("使用 24 小时制，例如下午 3 点填写 15", style = MaterialTheme.typography.bodySmall, color = MutedInk)
-        if (parsedDay > today) {
             Text(
-                "不能补录未来日期",
+                "补录只记录今天的专注总时长，不需要填写开始时间。\n" +
+                    "补录会计入饼图、月度每日统计和年度统计，但不会计入月度专注时段分布。",
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 5.dp),
+                color = MutedInk,
             )
         }
-        localError?.let { error ->
-            Text(
-                error,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-
         Spacer(modifier = Modifier.height(24.dp))
         Button(
             onClick = {
-                if (duration == null || hour == null || minute == null) {
-                    localError = "请完整填写学习时长和开始时间"
-                    return@Button
-                }
-                val startAt = runCatching { localDateTimeOf(dayKey, hour * 60 + minute) }.getOrNull()
-                if (startAt == null || startAt > System.currentTimeMillis() + 60_000L) {
-                    localError = "不能记录未来的学习时间，请检查日期和开始时间"
-                    return@Button
-                }
+                if (duration == null) return@Button
                 onSave(
-                    dayKey,
-                    hour,
-                    minute,
                     duration,
                     selectedTask?.id,
                     if (selectedTask == null) customTitle.trim() else "",
@@ -815,7 +908,7 @@ private fun AddManualSheet(
                 disabledContentColor = Coral.copy(alpha = 0.45f),
             ),
         ) {
-            Text("保存记录", style = MaterialTheme.typography.labelLarge)
+            Text("保存补录", style = MaterialTheme.typography.labelLarge)
         }
         Spacer(modifier = Modifier.height(8.dp))
         TextButton(
@@ -826,17 +919,6 @@ private fun AddManualSheet(
         }
     }
 
-    if (pickingDate) {
-        AppDatePickerDialog(
-            initial = parsedDay,
-            onDismiss = { pickingDate = false },
-            onPick = { picked ->
-                dayKey = picked.toString()
-                pickingDate = false
-                localError = null
-            },
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

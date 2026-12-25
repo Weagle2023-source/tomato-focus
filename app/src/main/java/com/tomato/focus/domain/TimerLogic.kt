@@ -26,7 +26,17 @@ fun ActiveTimer.isCountdownFinished(now: Long): Boolean =
 fun pauseTimer(timer: ActiveTimer, now: Long): ActiveTimer {
     if (!timer.isRunning) return timer
     val elapsed = timer.elapsedSeconds(now)
-    return timer.copy(accumulatedSeconds = elapsed.toInt(), anchorAt = 0L)
+    val added = (elapsed.toInt() - timer.accumulatedSeconds).coerceAtLeast(0)
+    val segment = if (added > 0) {
+        FocusSegment(timer.anchorAt, timer.anchorAt + added * 1000L)
+    } else {
+        null
+    }
+    return timer.copy(
+        accumulatedSeconds = elapsed.toInt(),
+        anchorAt = 0L,
+        segments = if (segment == null) timer.segments else timer.segments + segment,
+    )
 }
 
 fun resumeTimer(timer: ActiveTimer, now: Long): ActiveTimer {
@@ -53,20 +63,34 @@ fun newActiveTimer(
 data class CompletedTimer(
     val seconds: Int,
     val endedAt: Long,
+    val segments: List<FocusSegment> = emptyList(),
 )
 
 fun completedTimer(timer: ActiveTimer, now: Long): CompletedTimer {
     val elapsed = timer.elapsedSeconds(now)
-    return if (timer.mode == TimerMode.COUNTDOWN && timer.targetSeconds > 0) {
-        val seconds = elapsed.coerceAtMost(timer.targetSeconds.toLong()).toInt()
-        val endedAt = if (timer.isRunning && elapsed >= timer.targetSeconds.toLong()) {
+    val seconds: Int
+    val endedAt: Long
+    if (timer.mode == TimerMode.COUNTDOWN && timer.targetSeconds > 0) {
+        seconds = elapsed.coerceAtMost(timer.targetSeconds.toLong()).toInt()
+        endedAt = if (timer.isRunning && elapsed >= timer.targetSeconds.toLong()) {
             val remainingAtAnchor = (timer.targetSeconds - timer.accumulatedSeconds).coerceAtLeast(0).toLong()
             timer.anchorAt + remainingAtAnchor * 1000L
         } else {
             now
         }
-        CompletedTimer(seconds, endedAt)
     } else {
-        CompletedTimer(elapsed.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), now)
+        seconds = elapsed.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        endedAt = now
     }
+    val added = (seconds - timer.accumulatedSeconds).coerceAtLeast(0)
+    val current = if (timer.isRunning && added > 0) {
+        FocusSegment(timer.anchorAt, timer.anchorAt + added * 1000L)
+    } else {
+        null
+    }
+    return CompletedTimer(
+        seconds = seconds,
+        endedAt = endedAt,
+        segments = if (current == null) timer.segments else timer.segments + current,
+    )
 }

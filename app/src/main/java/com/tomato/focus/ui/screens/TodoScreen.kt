@@ -1,9 +1,10 @@
 package com.tomato.focus.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,23 +27,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.TrendingUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,11 +53,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -85,10 +84,11 @@ import java.util.Locale
 fun TodoScreen(
     state: FocusUiState,
     now: Long,
-    onToggleTask: (FocusTask) -> Unit,
     onStartTask: (FocusTask) -> Unit,
     onOpenActive: () -> Unit,
-    onAddTask: (String, Int, Int, TimerMode) -> Unit,
+    onAddTask: (String, Int, TimerMode) -> Unit,
+    onUpdateTask: (FocusTask, String, Int, TimerMode) -> Unit,
+    onDeleteTask: (FocusTask) -> Unit,
     showAddSheet: Boolean,
     onShowAddSheet: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -97,8 +97,8 @@ fun TodoScreen(
     val todaySeconds = remember(state.sessions, todayKey) {
         state.sessions.filter { it.dayKey == todayKey }.sumOf { it.seconds.toLong() }
     }
-    val pending = remember(state.tasks) { state.tasks.filter { !it.isCompleted } }
-    val completed = remember(state.tasks) { state.tasks.filter { it.isCompleted } }
+    val pending = remember(state.tasks) { state.tasks.filter { it.isActive } }
+    var editingTask by remember { mutableStateOf<FocusTask?>(null) }
 
     Column(modifier = modifier.fillMaxSize()) {
         TodoHeader(todaySeconds = todaySeconds)
@@ -116,7 +116,7 @@ fun TodoScreen(
                 }
             }
 
-            if (state.ready && state.tasks.isEmpty()) {
+            if (state.ready && pending.isEmpty()) {
                 item(key = "empty") {
                     EmptyTodo(onAdd = { onShowAddSheet(true) })
                 }
@@ -124,7 +124,7 @@ fun TodoScreen(
 
             if (pending.isNotEmpty()) {
                 item(key = "pending_label") {
-                    SectionLabel("进行中", "${pending.size} 项")
+                    SectionLabel("进行中", "${pending.size} 项 · 长按可编辑")
                 }
             }
             items(pending, key = { "task_${it.id}" }) { task ->
@@ -133,25 +133,9 @@ fun TodoScreen(
                     task = task,
                     isActive = active?.taskId == task.id,
                     activeIsRunning = active?.taskId == task.id && active.isRunning,
-                    onToggle = { onToggleTask(task) },
+                    onLongPress = { editingTask = task },
                     onStart = { if (active?.taskId == task.id) onOpenActive() else onStartTask(task) },
                 )
-            }
-
-            if (completed.isNotEmpty()) {
-                item(key = "completed_label") {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    SectionLabel("已完成", "${completed.size} 项")
-                }
-                items(completed, key = { "task_${it.id}" }) { task ->
-                    TaskCard(
-                        task = task,
-                        isActive = false,
-                        activeIsRunning = false,
-                        onToggle = { onToggleTask(task) },
-                        onStart = {},
-                    )
-                }
             }
         }
     }
@@ -174,9 +158,40 @@ fun TodoScreen(
         ) {
             AddTaskSheet(
                 onDismiss = { onShowAddSheet(false) },
-                onAdd = { title, color, minutes, mode ->
-                    onAddTask(title, color, minutes, mode)
+                onSave = { title, minutes, mode ->
+                    onAddTask(title, minutes, mode)
                     onShowAddSheet(false)
+                },
+            )
+        }
+    }
+
+    editingTask?.let { task ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { editingTask = null },
+            sheetState = sheetState,
+            containerColor = WarmBackground,
+            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 12.dp, bottom = 4.dp)
+                        .size(width = 42.dp, height = 5.dp)
+                        .background(HairLine, CircleShape),
+                )
+            },
+        ) {
+            TaskEditorSheet(
+                existingTask = task,
+                onDismiss = { editingTask = null },
+                onSave = { title, minutes, mode ->
+                    onUpdateTask(task, title, minutes, mode)
+                    editingTask = null
+                },
+                onDelete = {
+                    onDeleteTask(task)
+                    editingTask = null
                 },
             )
         }
@@ -290,51 +305,29 @@ private fun ActiveTimerBanner(timer: ActiveTimer, now: Long, onClick: () -> Unit
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 private fun TaskCard(
     task: FocusTask,
     isActive: Boolean,
     activeIsRunning: Boolean,
-    onToggle: () -> Unit,
+    onLongPress: () -> Unit,
     onStart: () -> Unit,
 ) {
     val color = paletteColors.getOrElse(task.colorIndex) { paletteColors.first() }
-    val cardColor = if (task.isCompleted) Color(0xFFFCF6F2) else CardWhite
     Surface(
+        modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress),
         shape = RoundedCornerShape(20.dp),
-        color = cardColor,
+        color = CardWhite,
         border = if (isActive) BorderStroke(1.5.dp, Coral.copy(alpha = 0.55f)) else BorderStroke(1.dp, HairLine),
-        shadowElevation = if (task.isCompleted) 0.dp else 1.dp,
+        shadowElevation = 1.dp,
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 82.dp)
-                .padding(start = 8.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
+                .padding(start = 18.dp, end = 14.dp, top = 12.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = onToggle, modifier = Modifier.size(44.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(23.dp)
-                        .background(if (task.isCompleted) Color(0xFF6AAA86) else Color.Transparent, CircleShape)
-                        .border(
-                            width = if (task.isCompleted) 0.dp else 1.8.dp,
-                            color = if (task.isCompleted) Color.Transparent else color.copy(alpha = 0.8f),
-                            shape = CircleShape,
-                        ),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (task.isCompleted) {
-                        Icon(
-                            Icons.Rounded.Check,
-                            contentDescription = "标记为未完成",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.width(4.dp))
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -342,10 +335,8 @@ private fun TaskCard(
             ) {
                 Text(
                     text = task.title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        textDecoration = if (task.isCompleted) TextDecoration.LineThrough else null,
-                    ),
-                    color = if (task.isCompleted) MutedInk else MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -354,7 +345,7 @@ private fun TaskCard(
                     Box(
                         modifier = Modifier
                             .size(7.dp)
-                            .background(if (task.isCompleted) MutedInk.copy(alpha = 0.5f) else color, CircleShape),
+                            .background(color, CircleShape),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Icon(
@@ -366,7 +357,6 @@ private fun TaskCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
                         text = when {
-                            task.isCompleted -> "已完成"
                             task.timerMode == TimerMode.COUNTDOWN -> "${task.estimatedMinutes} 分钟倒计时"
                             else -> "正计时 · 按实际用时记录"
                         },
@@ -377,32 +367,30 @@ private fun TaskCard(
                 }
             }
             Spacer(modifier = Modifier.width(10.dp))
-            if (!task.isCompleted) {
-                Surface(
-                    onClick = onStart,
-                    shape = RoundedCornerShape(50),
-                    color = if (isActive) Coral else SoftCoral,
-                    contentColor = if (isActive) Color.White else Coral,
+            Surface(
+                onClick = onStart,
+                shape = RoundedCornerShape(50),
+                color = if (isActive) Coral else SoftCoral,
+                contentColor = if (isActive) Color.White else Coral,
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 11.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(start = 11.dp, end = 14.dp, top = 9.dp, bottom = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = if (isActive) Icons.Outlined.Schedule else Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(17.dp),
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Text(
-                            text = when {
-                                !isActive -> "开始"
-                                activeIsRunning -> "查看"
-                                else -> "继续"
-                            },
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
+                    Icon(
+                        imageVector = if (isActive) Icons.Outlined.Schedule else Icons.Rounded.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text(
+                        text = when {
+                            !isActive -> "开始"
+                            activeIsRunning -> "查看"
+                            else -> "继续"
+                        },
+                        style = MaterialTheme.typography.labelLarge,
+                    )
                 }
             }
         }
@@ -463,12 +451,29 @@ private fun EmptyTodo(onAdd: () -> Unit) {
 @Composable
 private fun AddTaskSheet(
     onDismiss: () -> Unit,
-    onAdd: (String, Int, Int, TimerMode) -> Unit,
+    onSave: (String, Int, TimerMode) -> Unit,
+) = TaskEditorSheet(
+    existingTask = null,
+    onDismiss = onDismiss,
+    onSave = onSave,
+    onDelete = null,
+)
+
+@Composable
+private fun TaskEditorSheet(
+    existingTask: FocusTask?,
+    onDismiss: () -> Unit,
+    onSave: (String, Int, TimerMode) -> Unit,
+    onDelete: (() -> Unit)?,
 ) {
-    var title by rememberSaveable { mutableStateOf("") }
-    var colorIndex by rememberSaveable { mutableStateOf(0) }
-    var modeName by rememberSaveable { mutableStateOf(TimerMode.COUNTDOWN.name) }
-    var minutesText by rememberSaveable { mutableStateOf("25") }
+    var title by rememberSaveable(existingTask?.id) { mutableStateOf(existingTask?.title.orEmpty()) }
+    var modeName by rememberSaveable(existingTask?.id) {
+        mutableStateOf(existingTask?.timerMode?.name ?: TimerMode.COUNTDOWN.name)
+    }
+    var minutesText by rememberSaveable(existingTask?.id) {
+        mutableStateOf(existingTask?.estimatedMinutes?.toString() ?: "25")
+    }
+    var confirmDelete by rememberSaveable { mutableStateOf(false) }
     val mode = TimerMode.valueOf(modeName)
     val minutes = minutesText.toIntOrNull()
     val titleValid = title.trim().isNotEmpty() && title.trim().length <= 40
@@ -482,9 +487,13 @@ private fun AddTaskSheet(
             .navigationBarsPadding()
             .padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
     ) {
-        Text("新建待办", style = MaterialTheme.typography.headlineMedium)
+        Text(if (existingTask == null) "新建待办" else "编辑待办", style = MaterialTheme.typography.headlineMedium)
         Spacer(modifier = Modifier.height(6.dp))
-        Text("给要做的事起个名字，选一种计时方式", style = MaterialTheme.typography.bodyMedium, color = MutedInk)
+        Text(
+            if (existingTask == null) "给要做的事起个名字，选一种计时方式" else "修改任务名称或计时方式",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MutedInk,
+        )
         Spacer(modifier = Modifier.height(20.dp))
 
         Text("任务名称", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
@@ -498,42 +507,6 @@ private fun AddTaskSheet(
             shape = RoundedCornerShape(16.dp),
             supportingText = { Text("${title.trim().length}/40") },
         )
-
-        Spacer(modifier = Modifier.height(10.dp))
-        Text("标记颜色", style = MaterialTheme.typography.labelLarge)
-        Spacer(modifier = Modifier.height(10.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            paletteColors.forEachIndexed { index, color ->
-                val selected = colorIndex == index
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .background(if (selected) color.copy(alpha = 0.18f) else Color.Transparent, CircleShape)
-                        .border(1.5.dp, if (selected) color else Color.Transparent, CircleShape)
-                        .clickable { colorIndex = index },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .background(color, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (selected) {
-                            Icon(
-                                Icons.Rounded.Check,
-                                contentDescription = "已选择此颜色",
-                                tint = Color.White,
-                                modifier = Modifier.size(14.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
 
         Spacer(modifier = Modifier.height(20.dp))
         Text("计时方式", style = MaterialTheme.typography.labelLarge)
@@ -625,6 +598,20 @@ private fun AddTaskSheet(
         }
 
         Spacer(modifier = Modifier.height(24.dp))
+        if (existingTask != null && onDelete != null) {
+            OutlinedButton(
+                onClick = { confirmDelete = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+            ) {
+                Text("删除待办")
+            }
+            Spacer(modifier = Modifier.height(14.dp))
+        }
         HorizontalDivider(color = HairLine)
         Spacer(modifier = Modifier.height(18.dp))
         Row(
@@ -643,7 +630,7 @@ private fun AddTaskSheet(
                 Text("取消")
             }
             Button(
-                onClick = { onAdd(title.trim(), colorIndex, minutes ?: 25, mode) },
+                onClick = { onSave(title.trim(), minutes ?: existingTask?.estimatedMinutes ?: 25, mode) },
                 enabled = canSave,
                 modifier = Modifier
                     .weight(1.6f)
@@ -656,10 +643,32 @@ private fun AddTaskSheet(
                     disabledContentColor = Coral.copy(alpha = 0.45f),
                 ),
             ) {
-                Text("保存待办", style = MaterialTheme.typography.labelLarge)
+                Text(if (existingTask == null) "保存待办" else "保存修改", style = MaterialTheme.typography.labelLarge)
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
+    }
+    if (confirmDelete && onDelete != null) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除这个待办？") },
+            text = { Text("删除后会从待办列表移除，已有的专注记录仍会保留在统计中。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmDelete = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    Text("删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
+            containerColor = CardWhite,
+        )
     }
 }
 

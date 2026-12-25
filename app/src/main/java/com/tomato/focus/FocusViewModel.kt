@@ -10,12 +10,13 @@ import com.tomato.focus.domain.FocusTask
 import com.tomato.focus.domain.NewManualSession
 import com.tomato.focus.domain.TimerMode
 import com.tomato.focus.domain.completedTimer
+import com.tomato.focus.domain.dayKeyOf
 import com.tomato.focus.domain.formatDuration
 import com.tomato.focus.domain.isCountdownFinished
-import com.tomato.focus.domain.localDateTimeOf
 import com.tomato.focus.domain.pauseTimer
+import com.tomato.focus.domain.pickAutoColorIndex
 import com.tomato.focus.domain.resumeTimer
-import java.time.LocalDate
+import com.tomato.focus.domain.taskColorCount
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -76,7 +77,7 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addTask(rawTitle: String, colorIndex: Int, estimatedMinutes: Int, mode: TimerMode) {
+    fun addTask(rawTitle: String, estimatedMinutes: Int, mode: TimerMode) {
         val title = rawTitle.trim()
         if (title.isEmpty()) {
             notify("请输入任务名称")
@@ -91,15 +92,42 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            val colorIndex = pickAutoColorIndex(usedColors()).coerceIn(0, taskColorCount - 1)
             repository.addTask(title, colorIndex, estimatedMinutes, mode, System.currentTimeMillis())
             notify("已添加待办")
         }
     }
 
-    fun toggleTask(task: FocusTask) {
+    fun updateTask(task: FocusTask, rawTitle: String, estimatedMinutes: Int, mode: TimerMode) {
+        val title = rawTitle.trim()
+        if (title.isEmpty()) {
+            notify("请输入任务名称")
+            return
+        }
+        if (title.length > 40) {
+            notify("任务名称最多 40 个字")
+            return
+        }
+        if (estimatedMinutes !in 1..1440) {
+            notify("时长需要在 1 到 1440 分钟之间")
+            return
+        }
         viewModelScope.launch {
-            val completedAt = if (task.isCompleted) null else System.currentTimeMillis()
-            repository.setTaskCompleted(task.id, completedAt)
+            if (repository.updateTask(task.id, title, estimatedMinutes, mode)) {
+                notify("待办已更新")
+            } else {
+                notify("这个待办已经不存在")
+            }
+        }
+    }
+
+    fun deleteTask(task: FocusTask) {
+        viewModelScope.launch {
+            if (repository.deleteTask(task.id, System.currentTimeMillis())) {
+                notify("已删除待办")
+            } else {
+                notify("这个待办已经不存在")
+            }
         }
     }
 
@@ -199,9 +227,6 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addManualSession(
-        dayKey: String,
-        hour: Int,
-        minute: Int,
         durationMinutes: Int,
         taskId: Long?,
         customTitle: String,
@@ -210,26 +235,18 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
             notify("学习时长需要在 1 到 1440 分钟之间")
             return
         }
-        if (hour !in 0..23 || minute !in 0..59) {
-            notify("请选择有效的开始时间")
+        val selectedTask = taskId?.let { id -> _ui.value.tasks.firstOrNull { it.id == id && it.isActive } }
+        if (taskId != null && selectedTask == null) {
+            notify("关联的待办已不存在，请重新选择")
             return
         }
-        val startedAt = runCatching { localDateTimeOf(dayKey, hour * 60 + minute) }.getOrNull()
-        if (startedAt == null || runCatching { LocalDate.parse(dayKey) }.isFailure) {
-            notify("请选择有效的日期")
-            return
-        }
-        if (startedAt > System.currentTimeMillis() + 60_000L) {
-            notify("不能记录未来的学习时间")
-            return
-        }
-        val selectedTask = taskId?.let { id -> _ui.value.tasks.firstOrNull { it.id == id } }
-        val title = (selectedTask?.title ?: customTitle.trim()).trim()
+        val title = selectedTask?.title ?: customTitle.trim()
         if (title.isEmpty() || title.length > 40) {
             notify(if (title.isEmpty()) "请输入任务名称" else "任务名称最多 40 个字")
             return
         }
         val colorIndex = selectedTask?.colorIndex ?: stableManualColorIndex(title)
+        val recordedAt = System.currentTimeMillis()
         viewModelScope.launch {
             repository.addManualSession(
                 NewManualSession(
@@ -237,15 +254,28 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                     taskId = selectedTask?.id,
                     colorIndex = colorIndex,
                     seconds = durationMinutes * 60,
-                    startedAt = startedAt,
-                    dayKey = dayKey,
+                    dayKey = dayKeyOf(recordedAt),
                 ),
+                recordedAt = recordedAt,
             )
             notify("已补录 ${formatDuration(durationMinutes * 60L)}")
         }
     }
 
-    private fun stableManualColorIndex(title: String): Int = ((title.hashCode() % 8) + 8) % 8
+    private fun usedColors(): List<Int> {
+        val state = _ui.value
+        val taskColors = state.tasks.map { it.colorIndex }
+        val manualColors = state.sessions
+            .filter { it.taskId == null }
+            .distinctBy { it.taskTitle }
+            .map { it.colorIndex }
+        return taskColors + manualColors
+    }
+
+    private fun stableManualColorIndex(title: String): Int {
+        val existing = _ui.value.sessions.firstOrNull { it.taskId == null && it.taskTitle == title }?.colorIndex
+        return existing?.coerceIn(0, taskColorCount - 1) ?: pickAutoColorIndex(usedColors())
+    }
 
     private fun notify(message: String) {
         _messages.tryEmit(message)

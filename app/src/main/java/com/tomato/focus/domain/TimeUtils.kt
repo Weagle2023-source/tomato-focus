@@ -3,7 +3,6 @@ package com.tomato.focus.domain
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
 
@@ -17,11 +16,6 @@ fun startOfDayMillis(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Lo
 
 fun endOfDayMillis(date: LocalDate, zone: ZoneId = ZoneId.systemDefault()): Long =
     date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
-
-fun localDateTimeOf(dayKey: String, minuteOfDay: Int, zone: ZoneId = ZoneId.systemDefault()): Long {
-    val date = LocalDate.parse(dayKey)
-    return date.atStartOfDay().plusMinutes(minuteOfDay.toLong()).atZone(zone).toInstant().toEpochMilli()
-}
 
 fun startOfWeek(date: LocalDate): LocalDate =
     date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
@@ -73,4 +67,16 @@ fun formatDurationValue(seconds: Long): Pair<String, String> {
     } else {
         totalMinutes.toString() to "分钟"
     }
+}
+
+fun formatChartDuration(seconds: Long): String {
+    val safe = seconds.coerceAtLeast(0)
+    if (safe == 0L) return "0"
+    if (safe < 30L) return "<1m"
+    val totalMinutes = (safe + 30) / 60
+    if (totalMinutes < 60) return "${totalMinutes}m"
+    val tenths = (safe * 10 + 1800) / 3600
+    val hours = tenths / 10
+    val decimal = tenths % 10
+    return if (decimal == 0L) "${hours}h" else "$hours.${decimal}h"
 }

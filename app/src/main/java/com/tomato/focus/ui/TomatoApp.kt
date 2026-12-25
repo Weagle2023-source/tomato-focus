@@ -154,10 +154,11 @@ fun TomatoApp(state: FocusUiState, viewModel: FocusViewModel) {
                 TodoScreen(
                     state = state,
                     now = now,
-                    onToggleTask = viewModel::toggleTask,
                     onStartTask = viewModel::startTimer,
                     onOpenActive = { timerOpen = true },
                     onAddTask = viewModel::addTask,
+                    onUpdateTask = viewModel::updateTask,
+                    onDeleteTask = viewModel::deleteTask,
                     showAddSheet = showAddSheet,
                     onShowAddSheet = { showAddSheet = it },
                     modifier = Modifier

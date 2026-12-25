@@ -8,8 +8,11 @@ data class FocusTask(
     val createdAt: Long,
     val completedAt: Long? = null,
     val timerMode: TimerMode = TimerMode.COUNTDOWN,
+    val deletedAt: Long? = null,
 ) {
     val isCompleted: Boolean get() = completedAt != null
+    val isDeleted: Boolean get() = deletedAt != null
+    val isActive: Boolean get() = !isCompleted && !isDeleted
     val estimatedSeconds: Int get() = estimatedMinutes * 60
 }
 
@@ -17,6 +20,11 @@ enum class TimerMode {
     COUNTDOWN,
     STOPWATCH,
 }
+
+data class FocusSegment(
+    val startedAt: Long,
+    val endedAt: Long,
+)
 
 data class ActiveTimer(
     val taskId: Long,
@@ -27,6 +35,7 @@ data class ActiveTimer(
     val accumulatedSeconds: Int,
     val anchorAt: Long,
     val sessionStartedAt: Long,
+    val segments: List<FocusSegment> = emptyList(),
 ) {
     val isRunning: Boolean get() = anchorAt > 0L
 }
@@ -42,6 +51,7 @@ data class FocusSession(
     val seconds: Int,
     val dayKey: String,
     val isManual: Boolean,
+    val segments: List<FocusSegment> = emptyList(),
 )
 
 data class NewManualSession(
@@ -49,7 +59,6 @@ data class NewManualSession(
     val taskId: Long?,
     val colorIndex: Int,
     val seconds: Int,
-    val startedAt: Long,
     val dayKey: String,
 )
 
@@ -65,3 +74,13 @@ val taskPalette: List<Long> = listOf(
     0xFFA276D8,
     0xFFE882A8,
 )
+
+fun pickAutoColorIndex(usedColors: List<Int>, paletteSize: Int = taskColorCount): Int {
+    val counts = IntArray(paletteSize)
+    usedColors.forEach { color ->
+        if (color in counts.indices) counts[color] += 1
+    }
+    return counts.indices.minWithOrNull(
+        compareBy<Int> { counts[it] }.thenBy { it },
+    ) ?: 0
+}
