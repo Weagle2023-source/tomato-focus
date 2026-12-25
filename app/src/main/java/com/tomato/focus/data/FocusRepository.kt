@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
-class FocusRepository(context: Context) {
+class FocusRepository private constructor(context: Context) {
     private val appContext = context.applicationContext
     private val database = FocusDatabase(appContext)
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -159,6 +159,14 @@ class FocusRepository(context: Context) {
         }
     }
 
+    suspend fun deleteManualSession(sessionId: Long): Boolean = withContext(io) {
+        mutex.withLock {
+            if (!database.deleteManualSession(sessionId)) return@withLock false
+            _sessions.value = database.getSessions()
+            true
+        }
+    }
+
     private fun writeActiveTimer(timer: ActiveTimer?) {
         if (timer == null) {
             prefs.edit().remove(KEY_ACTIVE_TIMER).commit()
@@ -205,7 +213,15 @@ class FocusRepository(context: Context) {
         }.getOrNull()
     }
 
-    private companion object {
+    companion object {
+        @Volatile
+        private var instance: FocusRepository? = null
+
+        fun getInstance(context: Context): FocusRepository =
+            instance ?: synchronized(this) {
+                instance ?: FocusRepository(context.applicationContext).also { instance = it }
+            }
+
         const val PREFS_NAME = "tomato_focus_state"
         const val KEY_ACTIVE_TIMER = "active_timer"
 

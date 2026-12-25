@@ -187,6 +187,12 @@ class FocusDatabase(context: Context) : SQLiteOpenHelper(context, DATABASE_NAME,
         isManual = true,
     )
 
+    fun deleteManualSession(sessionId: Long): Boolean = writableDatabase.delete(
+        "sessions",
+        "id = ? AND is_manual = 1",
+        arrayOf(sessionId.toString()),
+    ) > 0
+
     private fun Cursor.string(column: String): String = getString(getColumnIndexOrThrow(column))
 
     private fun Cursor.int(column: String): Int = getInt(getColumnIndexOrThrow(column))

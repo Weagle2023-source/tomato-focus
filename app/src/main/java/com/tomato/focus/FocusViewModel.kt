@@ -7,16 +7,19 @@ import com.tomato.focus.data.FocusRepository
 import com.tomato.focus.domain.ActiveTimer
 import com.tomato.focus.domain.FocusSession
 import com.tomato.focus.domain.FocusTask
+import com.tomato.focus.domain.ManualPeriod
 import com.tomato.focus.domain.NewManualSession
 import com.tomato.focus.domain.TimerMode
 import com.tomato.focus.domain.completedTimer
-import com.tomato.focus.domain.dayKeyOf
 import com.tomato.focus.domain.formatDuration
 import com.tomato.focus.domain.isCountdownFinished
+import com.tomato.focus.domain.manualDayKey
+import com.tomato.focus.domain.manualPeriodLabel
 import com.tomato.focus.domain.pauseTimer
 import com.tomato.focus.domain.pickAutoColorIndex
 import com.tomato.focus.domain.resumeTimer
 import com.tomato.focus.domain.taskColorCount
+import com.tomato.focus.notification.TimerService
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -25,6 +28,10 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 
 data class FinishedSummary(
     val taskTitle: String,
@@ -43,7 +50,7 @@ data class FocusUiState(
 )
 
 class FocusViewModel(application: Application) : AndroidViewModel(application) {
-    private val repository = FocusRepository(application)
+    private val repository = FocusRepository.getInstance(application)
 
     private val _ui = MutableStateFlow(FocusUiState())
     val ui: StateFlow<FocusUiState> = _ui.asStateFlow()
@@ -71,7 +78,10 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                 repository.sessions.collect { sessions -> _ui.update { it.copy(sessions = sessions) } }
             }
             launch {
-                repository.activeTimer.collect { timer -> _ui.update { it.copy(activeTimer = timer) } }
+                repository.activeTimer.collect { timer ->
+                    _ui.update { it.copy(activeTimer = timer) }
+                    TimerService.sync(getApplication(), timer)
+                }
             }
             tick(System.currentTimeMillis())
         }
@@ -230,6 +240,9 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         durationMinutes: Int,
         taskId: Long?,
         customTitle: String,
+        period: ManualPeriod,
+        month: YearMonth,
+        date: LocalDate?,
     ) {
         if (durationMinutes !in 1..1440) {
             notify("学习时长需要在 1 到 1440 分钟之间")
@@ -247,6 +260,21 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
         }
         val colorIndex = selectedTask?.colorIndex ?: stableManualColorIndex(title)
         val recordedAt = System.currentTimeMillis()
+        val today = Instant.ofEpochMilli(recordedAt).atZone(ZoneId.systemDefault()).toLocalDate()
+        val currentMonth = YearMonth.from(today)
+        if (period == ManualPeriod.MONTH && month.isAfter(currentMonth)) {
+            notify("不能补录到未来的月份")
+            return
+        }
+        if (period == ManualPeriod.DAY && (date == null || date.isAfter(today))) {
+            notify("请选择今天或之前的日期")
+            return
+        }
+        val dayKey = runCatching { manualDayKey(period, month, date) }.getOrNull()
+        if (dayKey == null) {
+            notify("请选择补录的日期")
+            return
+        }
         viewModelScope.launch {
             repository.addManualSession(
                 NewManualSession(
@@ -254,11 +282,23 @@ class FocusViewModel(application: Application) : AndroidViewModel(application) {
                     taskId = selectedTask?.id,
                     colorIndex = colorIndex,
                     seconds = durationMinutes * 60,
-                    dayKey = dayKeyOf(recordedAt),
+                    dayKey = dayKey,
                 ),
                 recordedAt = recordedAt,
             )
-            notify("已补录 ${formatDuration(durationMinutes * 60L)}")
+            notify("已补录 ${formatDuration(durationMinutes * 60L)} · ${manualPeriodLabel(dayKey)}")
+        }
+    }
+
+    fun removeManualSession(sessionId: Long) {
+        val session = _ui.value.sessions.firstOrNull { it.id == sessionId } ?: return
+        if (!session.isManual) return
+        viewModelScope.launch {
+            if (repository.deleteManualSession(sessionId)) {
+                notify("已撤销这条补录")
+            } else {
+                notify("这条补录已经不存在")
+            }
         }
     }
 

@@ -52,9 +52,24 @@ data class StatsSummary(
 
 private data class SliceKey(val taskId: Long?, val manualTitle: String?)
 
+private fun sessionMonth(dayKey: String): YearMonth? =
+    if (dayKey.length == 7) {
+        runCatching { YearMonth.parse(dayKey) }.getOrNull()
+    } else {
+        runCatching { YearMonth.from(LocalDate.parse(dayKey)) }.getOrNull()
+    }
+
+private fun belongsToRange(dayKey: String, range: DateRange): Boolean {
+    if (dayKey.length == 7) {
+        val month = runCatching { YearMonth.parse(dayKey) }.getOrNull() ?: return false
+        return !month.atDay(1).isBefore(range.start) && !month.atEndOfMonth().isAfter(range.endInclusive)
+    }
+    return dayKey.length == 10 && dayKey >= range.startKey && dayKey <= range.endKey
+}
+
 fun summarizeSessions(sessions: List<FocusSession>, range: DateRange): StatsSummary {
     val inRange = sessions.filter {
-        it.seconds > 0 && it.dayKey >= range.startKey && it.dayKey <= range.endKey
+        it.seconds > 0 && belongsToRange(it.dayKey, range)
     }
     val byKey = LinkedHashMap<SliceKey, Pair<String, Long>>()
     for (session in inRange) {
@@ -77,7 +92,7 @@ fun summarizeSessions(sessions: List<FocusSession>, range: DateRange): StatsSumm
     return StatsSummary(
         totalSeconds = inRange.sumOf { it.seconds.toLong() },
         sessionsCount = inRange.size,
-        activeDays = inRange.map { it.dayKey }.distinct().size,
+        activeDays = inRange.filter { it.dayKey.length == 10 }.map { it.dayKey }.distinct().size,
         slices = slices,
     )
 }
@@ -135,6 +150,7 @@ fun dailyFocusInMonth(
     val totals = LongArray(month.lengthOfMonth())
     for (session in sessions) {
         if (session.seconds <= 0) continue
+        if (session.dayKey.length != 10) continue
         val date = runCatching { LocalDate.parse(session.dayKey) }.getOrNull() ?: continue
         if (YearMonth.from(date) == month) {
             totals[date.dayOfMonth - 1] += session.seconds.toLong()
@@ -152,8 +168,15 @@ fun monthlyFocusInYear(
     val totals = LongArray(12)
     for (session in sessions) {
         if (session.seconds <= 0) continue
-        val date = runCatching { LocalDate.parse(session.dayKey) }.getOrNull() ?: continue
-        if (date.year == year) totals[date.monthValue - 1] += session.seconds.toLong()
+        val month = sessionMonth(session.dayKey) ?: continue
+        if (month.year == year) totals[month.monthValue - 1] += session.seconds.toLong()
     }
     return totals.mapIndexed { index, seconds -> MonthlyFocus(index + 1, seconds) }
 }
+
+fun monthlyOnlyFocusInMonth(
+    sessions: List<FocusSession>,
+    month: YearMonth,
+): Long = sessions.filter {
+    it.seconds > 0 && it.dayKey.length == 7 && runCatching { YearMonth.parse(it.dayKey) }.getOrNull() == month
+}.sumOf { it.seconds.toLong() }

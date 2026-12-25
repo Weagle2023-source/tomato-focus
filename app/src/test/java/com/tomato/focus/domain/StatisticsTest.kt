@@ -292,6 +292,58 @@ class StatisticsTest {
     }
 
     @Test
+    fun monthOnlyRecordCountsInItsMonthAndYearButNotInDaysOrPartialWeeks() {
+        val sessions = listOf(
+            session(1, 10L, "数学", 0, 1_800, "2026-12-10"),
+            session(2, null, "月度复盘", 1, 7_200, "2026-12"),
+        )
+        val december = YearMonth.of(2026, 12)
+
+        assertEquals(1_800L, summarizeSessions(sessions, DateRange(LocalDate.of(2026, 12, 10), LocalDate.of(2026, 12, 10))).totalSeconds)
+        assertEquals(1_800L, summarizeSessions(sessions, dateRange(StatsPeriod.WEEK, LocalDate.of(2026, 12, 10), null, null)).totalSeconds)
+        assertEquals(1_800L, summarizeSessions(sessions, DateRange(LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 30))).totalSeconds)
+
+        val monthSummary = summarizeSessions(sessions, dateRange(StatsPeriod.MONTH, LocalDate.of(2026, 12, 10), null, null))
+        val yearSummary = summarizeSessions(sessions, dateRange(StatsPeriod.YEAR, LocalDate.of(2026, 12, 10), null, null))
+        assertEquals(9_000L, monthSummary.totalSeconds)
+        assertEquals(1, monthSummary.activeDays)
+        assertEquals(7_200L, monthSummary.slices.first { it.title == "月度复盘" }.seconds)
+        assertEquals(9_000L, yearSummary.totalSeconds)
+        assertEquals(1, yearSummary.activeDays)
+        val partialRange = summarizeSessions(sessions, DateRange(LocalDate.of(2026, 11, 1), LocalDate.of(2026, 12, 10)))
+        assertEquals(1_800L, partialRange.totalSeconds)
+        assertTrue(partialRange.slices.none { it.title == "月度复盘" })
+
+        assertTrue(dailyFocusInMonth(sessions, december).all { it.seconds == 0L || it.date == LocalDate.of(2026, 12, 10) })
+        assertEquals(7_200L, monthlyOnlyFocusInMonth(sessions, december))
+        assertEquals(9_000L, monthlyFocusInYear(sessions, 2026).first { it.month == 12 }.seconds)
+    }
+
+    @Test
+    fun manualRecordLocationAndLabelsDistinguishMonthFromDay() {
+        val month = YearMonth.of(2026, 11)
+        val day = LocalDate.of(2026, 11, 8)
+
+        assertEquals("2026-11", manualDayKey(ManualPeriod.MONTH, month, day))
+        assertEquals("2026-11-08", manualDayKey(ManualPeriod.DAY, month, day))
+        assertEquals("2026年11月 · 仅记到月", manualPeriodLabel("2026-11"))
+        assertEquals("2026年11月8日", manualPeriodLabel("2026-11-08"))
+    }
+
+    @Test
+    fun malformedOrWrongYearMonthKeysNeverLeakIntoARange() {
+        val sessions = listOf(
+            session(1, null, "错误键", 0, 600, "2026-13"),
+            session(2, null, "非本月", 0, 600, "2025-12"),
+            session(3, null, "非日期", 0, 600, "2026-12-99"),
+        )
+
+        assertEquals(0L, summarizeSessions(sessions, dateRange(StatsPeriod.YEAR, LocalDate.of(2026, 6, 1), null, null)).totalSeconds)
+        assertEquals(600L, summarizeSessions(sessions, DateRange(LocalDate.of(2025, 12, 1), LocalDate.of(2025, 12, 31))).totalSeconds)
+        assertEquals(0L, monthlyOnlyFocusInMonth(sessions, YearMonth.of(2026, 12)))
+    }
+
+    @Test
     fun autoColorUsesUnusedPaletteEntriesFirstThenLeastUsedEntry() {
         assertEquals(0, pickAutoColorIndex(emptyList(), paletteSize = 8))
         assertEquals(3, pickAutoColorIndex(listOf(0, 1, 2), paletteSize = 8))

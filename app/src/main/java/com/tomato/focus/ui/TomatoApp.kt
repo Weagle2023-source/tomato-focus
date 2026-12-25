@@ -172,6 +172,7 @@ fun TomatoApp(state: FocusUiState, viewModel: FocusViewModel) {
                     tasks = state.tasks,
                     now = now,
                     onAddManual = viewModel::addManualSession,
+                    onRemoveManual = viewModel::removeManualSession,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding),

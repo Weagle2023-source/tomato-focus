@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
@@ -46,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,7 +69,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.tomato.focus.domain.DateRange
+import com.tomato.focus.domain.FocusSession
 import com.tomato.focus.domain.FocusTask
+import com.tomato.focus.domain.ManualPeriod
 import com.tomato.focus.domain.StatsPeriod
 import com.tomato.focus.domain.StatsSummary
 import com.tomato.focus.domain.dailyFocusInMonth
@@ -76,6 +80,8 @@ import com.tomato.focus.domain.formatDuration
 import com.tomato.focus.domain.formatDurationValue
 import com.tomato.focus.domain.hourlyFocusDistribution
 import com.tomato.focus.domain.monthlyFocusInYear
+import com.tomato.focus.domain.monthlyOnlyFocusInMonth
+import com.tomato.focus.domain.manualPeriodLabel
 import com.tomato.focus.domain.summarizeSessions
 import com.tomato.focus.ui.components.DonutChart
 import com.tomato.focus.ui.components.HourlyBarChart
@@ -99,10 +105,11 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StatsScreen(
-    sessions: List<com.tomato.focus.domain.FocusSession>,
+    sessions: List<FocusSession>,
     tasks: List<FocusTask>,
     now: Long,
-    onAddManual: (Int, Long?, String) -> Unit,
+    onAddManual: (Int, Long?, String, ManualPeriod, YearMonth, LocalDate?) -> Unit,
+    onRemoveManual: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val today = remember(now / 60_000L) { LocalDate.now() }
@@ -121,6 +128,7 @@ fun StatsScreen(
     var annualYear by rememberSaveable { mutableIntStateOf(today.year) }
     val hourlyBuckets = remember(sessions, insightMonth) { hourlyFocusDistribution(sessions, insightMonth) }
     val dailyBuckets = remember(sessions, insightMonth) { dailyFocusInMonth(sessions, insightMonth) }
+    val monthlyOnlySeconds = remember(sessions, insightMonth) { monthlyOnlyFocusInMonth(sessions, insightMonth) }
     val yearlyBuckets = remember(sessions, annualYear) { monthlyFocusInYear(sessions, annualYear) }
 
     val period = StatsPeriod.valueOf(periodName)
@@ -265,9 +273,24 @@ fun StatsScreen(
         Spacer(modifier = Modifier.height(14.dp))
         InsightCard(
             title = "月度专注统计",
-            subtitle = "每天专注总时长 · 包含正常计时与补录",
+            subtitle = "按天汇总 · 包含正常计时与精确到天的补录",
         ) {
             MonthlyDailyFocusChart(days = dailyBuckets, month = insightMonth)
+            if (monthlyOnlySeconds > 0) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = SoftCoral.copy(alpha = 0.65f),
+                ) {
+                    Text(
+                        "另有按月补录 ${formatDuration(monthlyOnlySeconds)}，不摊到任何一天；已计入该月总时长与年度汇总。",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedInk,
+                    )
+                }
+            }
         }
 
         Spacer(modifier = Modifier.height(26.dp))
@@ -309,9 +332,12 @@ fun StatsScreen(
         ) {
             AddManualSheet(
                 tasks = tasks.filter { it.isActive },
+                sessions = sessions,
+                today = today,
                 onDismiss = { showManualSheet = false },
-                onSave = { duration, taskId, customTitle ->
-                    onAddManual(duration, taskId, customTitle)
+                onRemoveManual = onRemoveManual,
+                onSave = { duration, taskId, customTitle, period, month, date ->
+                    onAddManual(duration, taskId, customTitle, period, month, date)
                     showManualSheet = false
                 },
             )
@@ -707,18 +733,36 @@ private fun EmptyInsightState(title: String, hint: String) {
 @Composable
 private fun AddManualSheet(
     tasks: List<FocusTask>,
+    sessions: List<FocusSession>,
+    today: LocalDate,
     onDismiss: () -> Unit,
-    onSave: (Int, Long?, String) -> Unit,
+    onRemoveManual: (Long) -> Unit,
+    onSave: (Int, Long?, String, ManualPeriod, YearMonth, LocalDate?) -> Unit,
 ) {
     var selectedTaskId by rememberSaveable { mutableStateOf<Long?>(null) }
     var taskMenuExpanded by rememberSaveable { mutableStateOf(false) }
     var customTitle by rememberSaveable { mutableStateOf("") }
     var durationText by rememberSaveable { mutableStateOf("25") }
+    val latestMonth = remember(today) { YearMonth.from(today) }
+    var periodName by rememberSaveable { mutableStateOf(ManualPeriod.MONTH.name) }
+    var monthKey by rememberSaveable { mutableStateOf(latestMonth.toString()) }
+    var dateKey by rememberSaveable { mutableStateOf(today.toString()) }
+    var pickingMonth by rememberSaveable { mutableStateOf(false) }
+    var pickingDay by rememberSaveable { mutableStateOf(false) }
+    var undoTargetId by rememberSaveable { mutableStateOf<Long?>(null) }
+    val period = ManualPeriod.valueOf(periodName)
+    val selectedMonth = remember(monthKey) { YearMonth.parse(monthKey) }
+    val selectedDate = remember(dateKey) { LocalDate.parse(dateKey) }
+    val manualSessions = remember(sessions) { sessions.filter { it.isManual }.sortedByDescending { it.id } }
     val selectedTask = tasks.firstOrNull { it.id == selectedTaskId }
     val duration = durationText.toIntOrNull()
     val titleOk = selectedTask != null || (customTitle.trim().isNotEmpty() && customTitle.trim().length <= 40)
     val durationOk = duration != null && duration in 1..1440
-    val canSave = titleOk && durationOk
+    val dateOk = when (period) {
+        ManualPeriod.MONTH -> !selectedMonth.isAfter(latestMonth)
+        ManualPeriod.DAY -> !selectedDate.isAfter(today)
+    }
+    val canSave = titleOk && durationOk && dateOk
 
     Column(
         modifier = Modifier
@@ -730,7 +774,7 @@ private fun AddManualSheet(
     ) {
         Text("补录学习时间", style = MaterialTheme.typography.headlineMedium, color = Ink)
         Spacer(modifier = Modifier.height(6.dp))
-        Text("只填名称（或关联待办）和时长，记下今天已经学过的时间", style = MaterialTheme.typography.bodyMedium, color = MutedInk)
+        Text("记录已经学过的时间，可只记到月份，也可精确到某一天", style = MaterialTheme.typography.bodyMedium, color = MutedInk)
         Spacer(modifier = Modifier.height(20.dp))
 
         Text("学习任务", style = MaterialTheme.typography.labelLarge, color = Ink)
@@ -872,6 +916,126 @@ private fun AddManualSheet(
             }
         }
 
+        Spacer(modifier = Modifier.height(18.dp))
+        Text("记入时间", style = MaterialTheme.typography.labelLarge, color = Ink)
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ManualPeriod.entries.forEach { option ->
+                val selected = period == option
+                Surface(
+                    onClick = { periodName = option.name },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) Coral else CardWhite,
+                    border = BorderStroke(1.dp, if (selected) Coral else HairLine),
+                ) {
+                    Text(
+                        if (option == ManualPeriod.MONTH) "只记到月份" else "精确到某天",
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) Color.White else Ink,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Surface(
+            onClick = {
+                if (period == ManualPeriod.MONTH) pickingMonth = true else pickingDay = true
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            color = CardWhite,
+            border = BorderStroke(1.dp, if (dateOk) HairLine else MaterialTheme.colorScheme.error),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DateRange,
+                    contentDescription = null,
+                    tint = Coral,
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        if (period == ManualPeriod.MONTH) {
+                            "${selectedMonth.year}年${selectedMonth.monthValue}月"
+                        } else {
+                            "${selectedDate.year}年${selectedDate.monthValue}月${selectedDate.dayOfMonth}日"
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = Ink,
+                    )
+                    Text(
+                        if (period == ManualPeriod.MONTH) "只计入所选月份，不算进任何一天" else "计入所选日期及包含该日的统计区间",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedInk,
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("更改", style = MaterialTheme.typography.labelMedium, color = Coral)
+            }
+        }
+        if (!dateOk) {
+            Spacer(modifier = Modifier.height(5.dp))
+            Text(
+                if (period == ManualPeriod.MONTH) "不能补录到未来的月份" else "不能补录到未来的日期",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        if (manualSessions.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(22.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("已补录", style = MaterialTheme.typography.labelLarge, color = Ink, modifier = Modifier.weight(1f))
+                Text("${manualSessions.size} 条 · 可撤销", style = MaterialTheme.typography.bodySmall, color = MutedInk)
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                manualSessions.forEach { session ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = CardWhite,
+                        border = BorderStroke(1.dp, HairLine),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    session.taskTitle,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${manualPeriodLabel(session.dayKey)} · ${formatDuration(session.seconds.toLong())}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedInk,
+                                )
+                            }
+                            TextButton(onClick = { undoTargetId = session.id }) {
+                                Text("撤销", color = Coral)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Spacer(modifier = Modifier.height(16.dp))
         Surface(
             modifier = Modifier.fillMaxWidth(),
@@ -879,8 +1043,11 @@ private fun AddManualSheet(
             color = SoftCoral.copy(alpha = 0.6f),
         ) {
             Text(
-                "补录只记录今天的专注总时长，不需要填写开始时间。\n" +
-                    "补录会计入饼图、月度每日统计和年度统计，但不会计入月度专注时段分布。",
+                if (period == ManualPeriod.MONTH) {
+                    "按月补录只计入所选自然月的总时长和饼图，以及年度汇总，不会摊到某一天，也不计入跨月的周或自定义区间。"
+                } else {
+                    "按天补录会计入所选日期、所在月份和年度的专注统计，也会计入覆盖该日的周或自定义区间。"
+                } + "\n补录没有开始时刻，不计入专注时段分布。",
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.bodySmall,
                 color = MutedInk,
@@ -894,6 +1061,9 @@ private fun AddManualSheet(
                     duration,
                     selectedTask?.id,
                     if (selectedTask == null) customTitle.trim() else "",
+                    period,
+                    selectedMonth,
+                    if (period == ManualPeriod.DAY) selectedDate else null,
                 )
             },
             enabled = canSave,
@@ -919,6 +1089,52 @@ private fun AddManualSheet(
         }
     }
 
+    if (pickingMonth) {
+        AppMonthPickerDialog(
+            initial = selectedMonth,
+            latest = latestMonth,
+            onDismiss = { pickingMonth = false },
+            onPick = {
+                monthKey = it.toString()
+                pickingMonth = false
+            },
+        )
+    }
+    if (pickingDay) {
+        AppDatePickerDialog(
+            initial = selectedDate,
+            onDismiss = { pickingDay = false },
+            onPick = {
+                dateKey = it.toString()
+                pickingDay = false
+            },
+            selectableDates = latestSelectableDates(today),
+        )
+    }
+    val undoId = undoTargetId
+    if (undoId != null) {
+        AlertDialog(
+            onDismissRequest = { undoTargetId = null },
+            containerColor = CardWhite,
+            title = { Text("撤销这条补录？", color = Ink) },
+            text = { Text("撤销后，这段时间会从月度、年度和对应时段的统计中移除。", color = MutedInk) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRemoveManual(undoId)
+                        undoTargetId = null
+                    },
+                ) {
+                    Text("撤销", color = Coral, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { undoTargetId = null }) {
+                    Text("保留", color = MutedInk)
+                }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -927,9 +1143,11 @@ private fun AppDatePickerDialog(
     initial: LocalDate,
     onDismiss: () -> Unit,
     onPick: (LocalDate) -> Unit,
+    selectableDates: SelectableDates = object : SelectableDates {},
 ) {
     val state = rememberDatePickerState(
         initialSelectedDateMillis = initial.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        selectableDates = selectableDates,
     )
     DatePickerDialog(
         onDismissRequest = onDismiss,
@@ -964,6 +1182,106 @@ private fun AppDatePickerDialog(
             ),
         )
     }
+}
+
+@Composable
+private fun AppMonthPickerDialog(
+    initial: YearMonth,
+    latest: YearMonth,
+    onDismiss: () -> Unit,
+    onPick: (YearMonth) -> Unit,
+) {
+    var year by remember { mutableIntStateOf(initial.year) }
+    var selectedKey by remember { mutableStateOf(initial.toString()) }
+    val selected = YearMonth.parse(selectedKey)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardWhite,
+        title = { Text("选择补录月份", color = Ink) },
+        text = {
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    IconButton(
+                        onClick = { if (year > 2000) year -= 1 },
+                        enabled = year > 2000,
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowLeft, contentDescription = "上一年", tint = Coral)
+                    }
+                    Text("$year 年", style = MaterialTheme.typography.titleLarge, color = Ink, fontWeight = FontWeight.SemiBold)
+                    IconButton(
+                        onClick = { if (year < latest.year) year += 1 },
+                        enabled = year < latest.year,
+                    ) {
+                        Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = "下一年", tint = Coral)
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    (1..12).chunked(3).forEach { rowMonths ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowMonths.forEach { month ->
+                                val candidate = YearMonth.of(year, month)
+                                val selectable = !candidate.isAfter(latest)
+                                val isSelected = candidate == selected
+                                Surface(
+                                    onClick = { selectedKey = candidate.toString() },
+                                    enabled = selectable,
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = when {
+                                        isSelected -> Coral
+                                        else -> WarmBackground.copy(alpha = 0.65f)
+                                    },
+                                ) {
+                                    Text(
+                                        "${month}月",
+                                        modifier = Modifier.padding(vertical = 10.dp),
+                                        textAlign = TextAlign.Center,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = when {
+                                            isSelected -> Color.White
+                                            selectable -> Ink
+                                            else -> MutedInk.copy(alpha = 0.4f)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text("只补录到月份，不选择具体日期。", style = MaterialTheme.typography.bodySmall, color = MutedInk)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onPick(selected) },
+                enabled = !selected.isAfter(latest),
+            ) {
+                Text("确定", color = Coral, fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = MutedInk)
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+private fun latestSelectableDates(today: LocalDate): SelectableDates = object : SelectableDates {
+    override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+        !Instant.ofEpochMilli(utcTimeMillis).atZone(ZoneOffset.UTC).toLocalDate().isAfter(today)
+
+    override fun isSelectableYear(year: Int): Boolean = year <= today.year
 }
 
 private fun shiftAnchor(period: StatsPeriod, anchor: LocalDate, amount: Long): LocalDate = when (period) {
