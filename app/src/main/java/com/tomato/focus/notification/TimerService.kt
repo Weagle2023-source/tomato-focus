@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
+import android.os.Bundle
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -145,7 +146,9 @@ class TimerService : Service() {
                 }
                 val display = current.displaySeconds(now)
                 if (display != lastDisplay) {
-                    postNotification(current, now)
+                    if (!usesVivoSuperX(current)) {
+                        postNotification(current, now)
+                    }
                     lastDisplay = display
                 }
             }
@@ -214,24 +217,75 @@ class TimerService : Service() {
             builder.setUsesChronometer(false)
             builder.setWhen(0L)
         }
-        if (timer.mode == TimerMode.COUNTDOWN && timer.targetSeconds > 0) {
-            val elapsed = timer.targetSeconds.toLong() - display
-            builder.setProgress(timer.targetSeconds, elapsed.coerceIn(0L, timer.targetSeconds.toLong()).toInt(), false)
+        val isCountdown = timer.mode == TimerMode.COUNTDOWN && timer.targetSeconds > 0
+        val elapsed = if (isCountdown) {
+            (timer.targetSeconds.toLong() - display).coerceIn(0L, timer.targetSeconds.toLong())
+        } else {
+            0L
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+        if (isCountdown) {
+            builder.setProgress(timer.targetSeconds, elapsed.toInt(), false)
+        }
+        val family = OemNotificationSupport.deviceFamily(Build.MANUFACTURER, Build.BRAND)
+        val superX = OemNotificationSupport.usesVivoSuperX(
+            family = family,
+            sdkInt = Build.VERSION.SDK_INT,
+            mode = timer.mode,
+            running = running,
+            targetSeconds = timer.targetSeconds,
+        ) && display > 0
+        val standardPromotion = OemNotificationSupport.requestsStandardPromotion(
+            family = family,
+            sdkInt = Build.VERSION.SDK_INT,
+            mode = timer.mode,
+            running = running,
+            targetSeconds = timer.targetSeconds,
+        )
+        if (standardPromotion && isCountdown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            val style = Notification.ProgressStyle()
+                .setStyledByProgress(true)
+                .addProgressSegment(
+                    Notification.ProgressStyle.Segment(timer.targetSeconds)
+                        .setColor(0xFFF45B4F.toInt()),
+                )
+                .setProgress(elapsed.toInt())
+            builder.setStyle(style)
+        }
+        if (standardPromotion && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
             builder.setShortCriticalText(promotedTimeText(display))
             // Android 16 QPR1+ / Android 17 promoted ongoing notifications ("live updates").
             // The platform decides whether to promote it; the ordinary ongoing notification remains the fallback.
-            val extras = android.os.Bundle().apply {
+            val extras = Bundle().apply {
                 putBoolean(PROMOTED_ONGOING_EXTRA, true)
             }
             builder.addExtras(extras)
+        }
+        if (superX && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+            // OriginOS / iQOO SuperX reads this bundle when the notification is owned by a foreground service.
+            // This is an optional vendor extension: unsupported builds keep the standard ongoing notification and actions.
+            builder.addExtras(
+                VivoSuperX.extras(
+                    context = applicationContext,
+                    remainingMs = display * 1_000L,
+                    label = "番茄专注 · ${timer.taskTitle}",
+                    iconRes = R.drawable.ic_notification_focus,
+                    click = openApp,
+                ),
+            )
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         }
         return builder.build()
     }
+
+    private fun usesVivoSuperX(timer: ActiveTimer): Boolean = OemNotificationSupport.usesVivoSuperX(
+        family = OemNotificationSupport.deviceFamily(Build.MANUFACTURER, Build.BRAND),
+        sdkInt = Build.VERSION.SDK_INT,
+        mode = timer.mode,
+        running = timer.isRunning,
+        targetSeconds = timer.targetSeconds,
+    )
 
     private fun promotedTimeText(display: Long): String {
         val standard = formatClock(display)

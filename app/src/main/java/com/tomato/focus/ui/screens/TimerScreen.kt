@@ -1,5 +1,11 @@
 package com.tomato.focus.ui.screens
 
+import android.app.NotificationManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -39,6 +45,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,11 +58,16 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.net.toUri
 import com.tomato.focus.FinishedSummary
 import com.tomato.focus.domain.ActiveTimer
 import com.tomato.focus.domain.TimerMode
@@ -64,6 +76,7 @@ import com.tomato.focus.domain.elapsedSeconds
 import com.tomato.focus.domain.formatClock
 import com.tomato.focus.domain.formatExactDuration
 import com.tomato.focus.domain.isCountdownFinished
+import com.tomato.focus.notification.OemNotificationSupport
 import com.tomato.focus.ui.theme.CardWhite
 import com.tomato.focus.ui.theme.Coral
 import com.tomato.focus.ui.theme.HairLine
@@ -132,6 +145,35 @@ private fun ActiveTimerContent(
     modifier: Modifier = Modifier,
 ) {
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val notificationManager = remember(context) {
+        context.getSystemService(NotificationManager::class.java)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val family = remember {
+        OemNotificationSupport.deviceFamily(Build.MANUFACTURER, Build.BRAND)
+    }
+    var canPostPromoted by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner, notificationManager) {
+        fun refreshPromotedAccess() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+                canPostPromoted = notificationManager.canPostPromotedNotifications()
+            }
+        }
+        refreshPromotedAccess()
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshPromotedAccess()
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val showLiveUpdateSettings = OemNotificationSupport.offersStandardPromotionSettings(
+        family = family,
+        sdkInt = Build.VERSION.SDK_INT,
+        mode = timer.mode,
+        targetSeconds = timer.targetSeconds,
+        canPostPromoted = canPostPromoted,
+    )
     val accent = paletteColors.getOrElse(timer.colorIndex) { Coral }
     val elapsed = timer.elapsedSeconds(now).toFloat()
     val rawProgress = when {
@@ -225,7 +267,30 @@ private fun ActiveTimerContent(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(countdownText, style = MaterialTheme.typography.bodyMedium, color = MutedInk)
             }
-            Spacer(modifier = Modifier.height(30.dp))
+            if (showLiveUpdateSettings) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = SoftCoral.copy(alpha = 0.55f),
+                    modifier = Modifier.widthIn(max = 310.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "状态栏和锁屏实时更新未开启",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Ink,
+                        )
+                        TextButton(onClick = { openLiveUpdateSettings(context) }) {
+                            Text("去开启", style = MaterialTheme.typography.labelMedium, color = Coral)
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(if (showLiveUpdateSettings) 18.dp else 30.dp))
 
             Box(
                 modifier = Modifier.size(304.dp),
@@ -296,7 +361,7 @@ private fun ActiveTimerContent(
                     )
                 }
             }
-            Spacer(modifier = Modifier.height(38.dp))
+            Spacer(modifier = Modifier.height(if (showLiveUpdateSettings) 20.dp else 38.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -497,5 +562,29 @@ private fun FinishedContent(
         }
         Spacer(modifier = Modifier.weight(1f))
         Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+private fun openLiveUpdateSettings(context: Context) {
+    val packageName = context.packageName
+    val destinations = mutableListOf(
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:$packageName".toUri()),
+    )
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA) {
+        destinations.add(
+            0,
+            Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+        )
+    }
+    for (intent in destinations) {
+        try {
+            context.startActivity(intent)
+            return
+        } catch (_: ActivityNotFoundException) {
+        } catch (_: SecurityException) {
+        }
     }
 }
